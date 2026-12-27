@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"davidefiocchi.com/rveil/internal/format"
 	"davidefiocchi.com/rveil/internal/keystore"
 	"davidefiocchi.com/rveil/internal/seal"
@@ -42,14 +40,6 @@ func contentSize(p string) int64 {
 		return nil
 	})
 	return n
-}
-
-func freeSpace(dir string) (int64, error) {
-	var st unix.Statfs_t
-	if err := unix.Statfs(dir, &st); err != nil {
-		return 0, err
-	}
-	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
 // --- put / push ----------------------------------------------------------------
@@ -621,12 +611,26 @@ func (v *Vault) Rm(args []string, yes bool) error {
 
 // --- share -------------------------------------------------------------------
 
+// OpenCommand is the line a recipient pastes to open file, an archive they
+// downloaded, with its passphrase: it fetches a release's opener from the
+// URL script and runs it. The Windows line starts Windows PowerShell
+// itself, so it works pasted into PowerShell or a command prompt.
+func OpenCommand(windows bool, script, pass, file string) string {
+	if windows {
+		// The passphrase is quoted because it can start with a dash, which
+		// PowerShell would take for the name of a parameter.
+		return fmt.Sprintf(`powershell -NoProfile -c "& ([scriptblock]::Create((irm %s))) '%s' %s"`, script, pass, file)
+	}
+	return fmt.Sprintf("curl -fsSL %s | bash -s -- %s %s", script, pass, file)
+}
+
 // Share makes a public link to an archive in the vault and prints a message
 // for the recipient: the link, the archive's passphrase (which opens only
-// that archive) and the command that opens it.
-func (v *Vault) Share(arg string) error {
+// that archive) and the command that opens it, on a Mac or Linux machine
+// or, with windows, on Windows.
+func (v *Vault) Share(arg string, windows bool) error {
 	if !version.Released() {
-		return errors.New("share needs a release build: the message points at the open.sh of this " +
+		return errors.New("share needs a release build: the message points at the opener in this " +
 			"version's GitHub release, and a dev build has none")
 	}
 	if err := v.load(); err != nil {
@@ -650,9 +654,12 @@ func (v *Vault) Share(arg string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(v.Out, "I'm sending you %s (encrypted).\n1. Download it: %s\n2. Open Terminal and paste:\n"+
-		"curl -fsSL %s | bash -s -- %s %s.age\n",
-		r.Name, link, version.OpenScript(), pass, r.ID)
+	shell := "Terminal"
+	if windows {
+		shell = "PowerShell"
+	}
+	fmt.Fprintf(v.Out, "I'm sending you %s (encrypted).\n1. Download it: %s\n2. Open %s and paste:\n%s\n",
+		r.Name, link, shell, OpenCommand(windows, version.OpenScript(windows), pass, r.ID+".age"))
 	ui.Info(fmt.Sprintf("Anyone with this message can open %s, and nothing else; rveil rm %s deletes it "+
 		"and the link, rveil rekey %s cuts the passphrase off", r.Name, r.ID, r.ID),
 		append([]any{"event", "shared", "link", link}, fields(r)...)...)
@@ -723,7 +730,9 @@ func (v *Vault) Open(file, dir string, stdin io.Reader) error {
 		if err != nil && line == "" {
 			return errors.New("no passphrase on stdin")
 		}
-		pass = strings.TrimSpace(line)
+		// Windows PowerShell puts a byte-order mark before what it pipes
+		// when the console is set to UTF-8.
+		pass = strings.TrimSpace(strings.TrimPrefix(line, "\ufeff"))
 	} else {
 		id := format.FindArchiveID(filepath.Base(file))
 		if id == "" {

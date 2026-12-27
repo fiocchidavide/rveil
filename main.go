@@ -14,6 +14,7 @@ import (
 
 	"davidefiocchi.com/rveil/internal/keystore"
 	"davidefiocchi.com/rveil/internal/remote"
+	"davidefiocchi.com/rveil/internal/seal"
 	"davidefiocchi.com/rveil/internal/ui"
 	"davidefiocchi.com/rveil/internal/vault"
 	"davidefiocchi.com/rveil/internal/version"
@@ -77,6 +78,9 @@ func setupLog(cmd *cobra.Command, args []string) {
 		ui.Debug("Running "+name+" "+strings.Join(args, " "), "event", "exec", "command", name, "args", args)
 	}
 	remote.Trace, keystore.Trace = trace, trace
+	seal.Skipped = func(name, why string) {
+		ui.Notice(name+": "+why, "event", "skipped", "path", name, "reason", why)
+	}
 	ui.Debug(fmt.Sprintf("rveil %s: %s", version.Version, cmd.CommandPath()), "event", "run",
 		"version", version.Version, "command", cmd.CommandPath(), "args", args)
 }
@@ -265,17 +269,20 @@ hashes. --deep also downloads and decrypts every archive.`,
 	check.Flags().BoolVar(&deep, "deep", false, "download and decrypt every archive")
 	check.Flags().BoolVarP(&checkYes, "yes", "y", false, "fix without asking")
 
+	var shareWindows bool
 	share := &cobra.Command{
-		Use:   "share <match>",
+		Use:   "share [--windows] <match>",
 		Short: "Make a public link to an archive and print a message for the recipient",
 		Long: `Make an anyone-with-the-link URL for an archive in the vault and print a
 message with it, the archive's passphrase (which opens nothing else) and a
-command that opens it on a Mac or Linux machine. rveil rm deletes the archive
-and the link; rveil rekey cuts the passphrase off.`,
+command that opens it on a Mac or Linux machine, or with --windows on
+Windows 10 or later. rveil rm deletes the archive and the link; rveil rekey
+cuts the passphrase off.`,
 		ValidArgsFunction: noFiles,
 		Args:              cobra.ExactArgs(1),
-		RunE:              run(func(v *vault.Vault, args []string) error { return v.Share(args[0]) }),
+		RunE:              run(func(v *vault.Vault, args []string) error { return v.Share(args[0], shareWindows) }),
 	}
+	share.Flags().BoolVar(&shareWindows, "windows", false, "the recipient is on Windows: a command for PowerShell")
 
 	var sealOut string
 	sealCmd := &cobra.Command{

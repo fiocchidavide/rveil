@@ -43,3 +43,23 @@ jobs:
         run: go test -race ./...
       - name: Shellcheck
         run: shellcheck share/open.sh scripts/render-open.sh
+
+  # On Windows rveil only has to open what rveil share --windows sends: the
+  # build, and the line a recipient pastes, in each shell they may paste it
+  # into, on an archive sealed on a Mac.
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+      - name: Open a shared archive
+        run: go test -v -run "TestOpenMacArchive|TestOpenShareWindows|TestRenameWaitsForOpenFiles|TestUntar|TestWindowsName" . ./internal/seal

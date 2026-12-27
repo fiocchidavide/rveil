@@ -10,12 +10,14 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
 
 // Creating archives needs libarchive's bsdtar, which records metadata
-// (xattrs, ACLs, flags) the same way everywhere. Extracting takes any tar.
+// (xattrs, ACLs, flags) the same way everywhere. Extracting takes any tar,
+// and on Windows none: see untar.
 
 var (
 	createOnce sync.Once
@@ -177,17 +179,50 @@ func (s *softWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// unpack writes the tar stream from plain into stage and reads it to its
+// end, for the hash the caller checks: with the system's tar, or on
+// Windows with untar.
+func unpack(plain io.Reader, stage string) error {
+	if runtime.GOOS == "windows" {
+		if err := untar(plain, stage); err != nil {
+			return err
+		}
+		_, err := io.Copy(io.Discard, plain) // the blocks that close a tar
+		return err
+	}
+	argv, err := extractor()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(argv[0], append(argv[1:], "-x", "-f", "-", "-C", stage)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(&softWriter{w: stdin}, plain)
+	stdin.Close()
+	waitErr := cmd.Wait()
+	if copyErr != nil {
+		return copyErr
+	}
+	if waitErr != nil {
+		return fmt.Errorf("tar failed: %v: %s", waitErr, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
 // Extract unpacks the tar stream from plain into dest. It extracts into a
-// fresh folder inside dest first; check runs after tar has finished and
-// must approve the result (it compares hashes) before anything moves into
+// fresh folder inside dest first; check runs once that is done and must
+// approve the result (it compares hashes) before anything moves into
 // place. Nothing existing is overwritten: if a top-level name is taken, the
 // contents go into <name>.unsealed (or .unsealed-2, …). It returns the
 // paths it created.
 func Extract(plain io.Reader, dest string, check func() error) ([]string, error) {
-	argv, err := extractor()
-	if err != nil {
-		return nil, err
-	}
 	stage, err := os.MkdirTemp(dest, ".rveil-")
 	if err != nil {
 		return nil, err
@@ -198,24 +233,8 @@ func Extract(plain io.Reader, dest string, check func() error) ([]string, error)
 			removeAll(stage)
 		}
 	}()
-	cmd := exec.Command(argv[0], append(argv[1:], "-x", "-f", "-", "-C", stage)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
+	if err := unpack(plain, stage); err != nil {
 		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	_, copyErr := io.Copy(&softWriter{w: stdin}, plain)
-	stdin.Close()
-	waitErr := cmd.Wait()
-	if copyErr != nil {
-		return nil, copyErr
-	}
-	if waitErr != nil {
-		return nil, fmt.Errorf("tar failed: %v: %s", waitErr, strings.TrimSpace(stderr.String()))
 	}
 	if err := check(); err != nil {
 		return nil, err
@@ -255,7 +274,7 @@ func Extract(plain io.Reader, dest string, check func() error) ([]string, error)
 			return nil, err
 		}
 		for _, e := range entries {
-			if err := os.Rename(filepath.Join(stage, e.Name()), filepath.Join(keep, e.Name())); err != nil {
+			if err := rename(filepath.Join(stage, e.Name()), filepath.Join(keep, e.Name())); err != nil {
 				return nil, err
 			}
 		}
@@ -263,7 +282,7 @@ func Extract(plain io.Reader, dest string, check func() error) ([]string, error)
 	} else {
 		for _, e := range entries {
 			to := filepath.Join(dest, e.Name())
-			if err := os.Rename(filepath.Join(stage, e.Name()), to); err != nil {
+			if err := rename(filepath.Join(stage, e.Name()), to); err != nil {
 				return nil, err
 			}
 			out = append(out, to)

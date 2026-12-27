@@ -3,10 +3,13 @@ package main
 // End-to-end tests: the built binary, a key file and a local folder as the
 // rclone remote. They need rclone and bsdtar; the stock-recovery and
 // open.sh tests also use age (with age-plugin-batchpass), zstd and openssl 3
-// when they are installed.
+// when they are installed. The tests of what a recipient does need none of
+// that, only a tar; those for a recipient on Windows are in
+// integration_windows_test.go.
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,6 +31,9 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	bin = filepath.Join(dir, "rveil-"+runtime.GOOS+"-"+runtime.GOARCH)
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		panic(string(out))
 	}
@@ -442,4 +449,103 @@ func TestOpenShare(t *testing.T) {
 		t.Fatalf("open.sh: %v\n%s", err, out)
 	}
 	sameTree(t, src, filepath.Join(dl, "pkg.unsealed", "pkg"))
+}
+
+// An archive as a recipient gets it: sealed on macOS 27 by rveil v1.2.0,
+// under a key made for it and thrown away. Inside is a folder with
+// non-ASCII names, a binary file and an empty folder; every entry has an
+// extended attribute, so each comes with an AppleDouble "._" entry. Its
+// passphrase starts with a dash, the awkward case on a command line.
+const (
+	macArchive    = "testdata/from-macos/5iebga.4ml3jz3gweo7bgplwkggpym2vx.age"
+	macPassphrase = "-tW7vFR7BhwBczipjqGicOL2_RJntGXMy3VzN7blY3g"
+)
+
+// checkMacArchive checks what macArchive unpacked to in dir. On Linux the
+// "._" entries are files beside the content, which are not looked at; on
+// Windows there must be none.
+func checkMacArchive(t *testing.T, dir string) {
+	t.Helper()
+	root := filepath.Join(dir, "lecture notes")
+	plot := make([]byte, 2048)
+	for i := range plot {
+		plot[i] = byte(i)
+	}
+	ok := true
+	for name, want := range map[string]string{
+		"Università.txt":   "sealed on a Mac\n",
+		"日本語.txt":          "こんにちは\n",
+		"figures/plot.bin": string(plot),
+	} {
+		got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			ok = false
+		} else if string(got) != want {
+			t.Errorf("%s: %d bytes, not the %d sealed", name, len(got), len(want))
+			ok = false
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(root, "empty")); err != nil || !fi.IsDir() {
+		t.Errorf("empty: not a folder (%v)", err)
+		ok = false
+	}
+	var tree []string
+	filepath.WalkDir(dir, func(p string, _ fs.DirEntry, _ error) error {
+		tree = append(tree, fmt.Sprintf("%q", p))
+		if runtime.GOOS == "windows" && strings.HasPrefix(filepath.Base(p), "._") {
+			t.Errorf("%s: an AppleDouble entry was unpacked", p)
+			ok = false
+		}
+		return nil
+	})
+	if !ok {
+		t.Fatalf("unpacked:\n%s", strings.Join(tree, "\n"))
+	}
+}
+
+// An archive sealed on a Mac opens on every system rveil is built for,
+// with the passphrase and nothing else. The passphrase comes as Windows
+// PowerShell pipes it on a console set to UTF-8: after a byte-order mark.
+func TestOpenMacArchive(t *testing.T) {
+	dest := t.TempDir()
+	cmd := exec.Command(bin, "open", "-k", "-", "-C", dest, macArchive)
+	cmd.Stdin = strings.NewReader("\ufeff" + macPassphrase + "\r\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("open: %v\n%s", err, out)
+	}
+	checkMacArchive(t, dest)
+}
+
+// The opener for Windows, rendered as the release workflow renders it: the
+// version and both checksums are filled in. It has to be ASCII, which is
+// all Windows PowerShell reads the same whatever charset it assumes.
+func TestRenderOpenPS1(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("render-open.sh runs where releases are cut, on Linux")
+	}
+	dir := t.TempDir()
+	want := []string{"$Version = 'v0.0.0-test'"}
+	for _, arch := range []string{"amd64", "arm64"} {
+		binary := []byte("rveil for " + arch)
+		os.WriteFile(filepath.Join(dir, "rveil-windows-"+arch+".exe"), binary, 0o644)
+		want = append(want, fmt.Sprintf("%s = '%x'", arch, sha256.Sum256(binary)))
+	}
+	out, err := exec.Command("bash", "scripts/render-open.sh", "v0.0.0-test", dir, "open.ps1").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range want {
+		if !bytes.Contains(out, []byte(w)) {
+			t.Errorf("no %q in:\n%s", w, out)
+		}
+	}
+	if left := regexp.MustCompile(`@[A-Z0-9_]+@`).Find(out); left != nil {
+		t.Errorf("%s was not filled in", left)
+	}
+	for i, b := range out {
+		if b > 126 {
+			t.Fatalf("byte %d is not ASCII: %q", i, out[max(0, i-20):i+1])
+		}
+	}
 }

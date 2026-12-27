@@ -95,7 +95,7 @@ rveil get tax                           # download and extract here
 | `rekey [-y] --from <key> \| <match>…` | re-encrypt under the current key, remote to remote |
 | `rm [-y] <match>…` | delete from the index, then from the remote |
 | `check [--deep] [-y]` | compare the index with the remote, offer fixes; `--deep` decrypts everything |
-| `share <match>` | public link + message for a friend |
+| `share [--windows] <match>` | public link + message for a friend (`--windows`: one on Windows) |
 | `seal [-o out] <path>` / `open [-C dir] [-k -] <file>` | local archives, not indexed |
 
 `rm`, `rekey` and `check`'s fixes ask first; `-y` skips the question, and
@@ -137,7 +137,8 @@ object with `time`, `level`, `msg` and an `event`:
 - **Outcomes** name what happened: `sealed`, `sizes`, `pushed`,
   `restored`, `extracted`, `rekeyed`, `deleted`, `key_created`, `shared`,
   `verified`, `readded`, `dropped`, `repaired`, and for problems
-  `failed`, `fatal`, `missing`, `orphan`, `partial`, `hash_mismatch`.
+  `failed`, `fatal`, `missing`, `orphan`, `partial`, `hash_mismatch`,
+  `skipped` (an entry that wasn't unpacked, with its `path` and `reason`).
 
 Events about an archive carry `id`, `archive` (its name), `kind`, `key`
 and `size`.
@@ -174,8 +175,22 @@ curl -fsSL https://davidefiocchi.com/rveil/<version>/open.sh | bash -s -- <passp
 
 The script downloads that release's rveil, checks it against the checksum
 written into the script, and opens the file next to where it was downloaded.
-The friend needs only bash, curl and any tar, on macOS or Linux. The
-passphrase opens that one archive. `rveil rm` deletes it and the link;
+The friend needs only bash, curl and any tar, on macOS or Linux.
+
+For a friend on Windows, `rveil share --windows <match>` prints a line for
+PowerShell instead:
+
+```powershell
+powershell -NoProfile -c "& ([scriptblock]::Create((irm https://github.com/fiocchidavide/rveil/releases/download/<version>/open.ps1))) '<passphrase>' <id>.age"
+```
+
+`open.ps1` does what `open.sh` does. The line works pasted into PowerShell or
+into a command prompt, and the friend needs nothing but Windows 10 or 11. On
+Windows rveil unpacks the archive itself, since the tar that ships with
+Windows can't write names outside the system's code page. Links inside an
+archive are left out there, and reported.
+
+The passphrase opens that one archive. `rveil rm` deletes it and the link;
 `rveil rekey` cuts the passphrase off.
 
 ## Threat model
@@ -193,7 +208,8 @@ passphrase opens that one archive. `rveil rm` deletes it and the link;
 - **A shared passphrase** opens only its archive. It ends up in the
   recipient's shell history.
 - **Archives made on macOS** carry AppleDouble `._` entries with their
-  metadata. On other systems these extract as `._` files.
+  metadata. On Linux these extract as `._` files; on Windows rveil leaves
+  them out.
 
 ## Development
 
@@ -207,10 +223,15 @@ folder as the remote. With `age`, `age-plugin-batchpass`, `zstd` and
 OpenSSL 3 installed, they also check recovery with stock tools. With GNU
 tar, they check extraction on a machine without bsdtar.
 
-Releases are cut by pushing a `v*` tag. CI builds the four binaries, fills
-their checksums into `open.sh`, and publishes them as a GitHub release.
-Enable immutable releases in the repository settings, so a published
-`open.sh` and its binaries can't change.
+On Windows rveil only has to open what `share --windows` sends, and that is
+all that is tested there: CI pastes the line into cmd, Windows PowerShell
+and PowerShell 7, on an archive sealed on a Mac (`testdata/from-macos`).
+
+Releases are cut by pushing a `v*` tag. CI builds the six binaries, fills
+their checksums into `open.sh` and `open.ps1`, publishes them as a GitHub
+release, and then opens that archive on Windows with the published
+`open.ps1`. Enable immutable releases in the repository settings, so a
+published opener and its binaries can't change.
 
 ## License
 

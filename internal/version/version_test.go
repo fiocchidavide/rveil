@@ -17,3 +17,16 @@ func TestIsRelease(t *testing.T) {
 		}
 	}
 }
+
+// Where rveil share sends a recipient: open.sh through the site, open.ps1
+// straight to the release.
+func TestOpenScript(t *testing.T) {
+	defer func(v string) { Version = v }(Version)
+	Version = "v1.2.3"
+	if got, want := OpenScript(false), "https://davidefiocchi.com/rveil/v1.2.3/open.sh"; got != want {
+		t.Errorf("OpenScript(false) = %s, want %s", got, want)
+	}
+	if got, want := OpenScript(true), "https://github.com/fiocchidavide/rveil/releases/download/v1.2.3/open.ps1"; got != want {
+		t.Errorf("OpenScript(true) = %s, want %s", got, want)
+	}
+}

@@ -19,25 +19,49 @@ jobs:
       - name: Build
         run: |
           mkdir dist
-          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
-            os=${target%/*} arch=${target#*/}
+          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/arm64 windows/amd64; do
+            os=${target%/*} arch=${target#*/} exe=
+            if [ "$os" = windows ]; then exe=.exe; fi
             CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
               -ldflags "-s -w -X davidefiocchi.com/rveil/internal/version.Version=$GITHUB_REF_NAME" \
-              -o dist/rveil-$os-$arch .
+              -o dist/rveil-$os-$arch$exe .
           done
 
-      - name: open.sh and checksums
+      - name: open.sh, open.ps1 and checksums
         run: |
           scripts/render-open.sh "$GITHUB_REF_NAME" dist > dist/open.sh
-          if grep -qE '@[A-Z0-9_]+@|echo missing' dist/open.sh; then
-            echo "open.sh has unfilled placeholders" >&2; exit 1
+          scripts/render-open.sh "$GITHUB_REF_NAME" dist open.ps1 > dist/open.ps1
+          if grep -E "@[A-Z0-9_]+@|echo missing|'missing'" dist/open.sh dist/open.ps1; then
+            echo "an opener has unfilled placeholders" >&2; exit 1
           fi
-          (cd dist && sha256sum rveil-* open.sh > checksums.txt)
+          (cd dist && sha256sum rveil-* open.sh open.ps1 > checksums.txt)
 
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
-            --notes "Binaries for macOS and Linux, and the open.sh that rveil share links to." \
+            --notes "Binaries for macOS, Linux and Windows, and the open.sh and open.ps1 that rveil share links to." \
             dist/*
+
+  # The published opener for Windows, as a recipient runs it. Windows can't
+  # be tried by hand on the Mac where releases are cut.
+  windows:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Open a shared archive
+        env:
+          RVEIL_PUBLISHED: ${{ github.ref_name }}
+        run: go test -v -run TestPublishedOpener .

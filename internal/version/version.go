@@ -31,9 +31,15 @@ func init() {
 func isRelease(v string) bool { return release.MatchString(v) && !pseudo.MatchString(v) }
 
 // Released reports whether this is a release build, whose assets (the
-// binaries and open.sh) exist on GitHub.
+// binaries, open.sh and open.ps1) exist on GitHub.
 func Released() bool { return Version != "dev" && Version != "" }
 
-// OpenScript is where a release's open.sh is fetched from: the site
-// redirects it to the immutable copy on GitHub.
-func OpenScript() string { return "https://davidefiocchi.com/rveil/" + Version + "/open.sh" }
+// OpenScript is where a release's opener is fetched from: open.sh, or
+// open.ps1 for a recipient on Windows. The site redirects open.sh to the
+// immutable copy on GitHub; open.ps1 comes from GitHub directly.
+func OpenScript(windows bool) string {
+	if windows {
+		return "https://github.com/fiocchidavide/rveil/releases/download/" + Version + "/open.ps1"
+	}
+	return "https://davidefiocchi.com/rveil/" + Version + "/open.sh"
+}

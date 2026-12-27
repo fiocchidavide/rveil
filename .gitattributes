@@ -1,0 +1,5 @@
+# The same bytes on every system: the openers are released as they are
+# here, and an archive is not text.
+*.sh  text eol=lf
+*.ps1 text eol=lf
+*.age binary
